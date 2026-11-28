@@ -53,13 +53,7 @@
 				"type": "Copy",
 				"dependsOn": [
 					{
-						"activity": "LookupTableDetails",
-						"dependencyConditions": [
-							"Succeeded"
-						]
-					},
-					{
-						"activity": "set_current_time",
+						"activity": "LoadType",
 						"dependencyConditions": [
 							"Succeeded"
 						]
@@ -77,7 +71,7 @@
 					"source": {
 						"type": "PostgreSqlV2Source",
 						"query": {
-							"value": "SELECT * FROM @{activity('LookupTableDetails').output.value[0].source_schema_name}.@{activity('LookupTableDetails').output.value[0].source_table_name}",
+							"value": "SELECT * FROM @{activity('LookupTableDetails').output.value[0].source_schema_name}.@{activity('LookupTableDetails').output.value[0].source_table_name}\n@{\n    if(equals(activity('LookupTableDetails').output.value[0].load_type,\n    'FULL'),'',\n    concat('where ', activity('LookupTableDetails').output.value[0].watermark_column, '>' , '''', variables('watermark'), '''')\n    )\n}",
 							"type": "Expression"
 						},
 						"queryTimeout": "02:00:00"
@@ -226,12 +220,92 @@
 						{
 							"type": "Query",
 							"text": {
-								"value": "UPDATE ctrl.audit_log SET status = 'SUCCESS' and end_time=SYSUTCDATETIME(),records_written=@{activity('bronze_to_silver').output.runOutput} WHERE adf_run_id = @{pipeline().parameters.adf_run_id} and table_id = @{pipeline().parameters.table_id}",
+								"value": "UPDATE ctrl.audit_log SET status = 'SUCCESS', end_time=SYSUTCDATETIME(), records_written=@{activity('bronze_to_silver').output.runOutput} WHERE adf_run_id = '@{pipeline().parameters.adf_run_id}' and table_id = @{pipeline().parameters.table_id}",
 								"type": "Expression"
 							}
 						}
 					],
 					"scriptBlockExecutionTimeout": "02:00:00"
+				}
+			},
+			{
+				"name": "LoadType",
+				"type": "IfCondition",
+				"dependsOn": [
+					{
+						"activity": "LookupTableDetails",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					},
+					{
+						"activity": "set_current_time",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"expression": {
+						"value": "@not(equals(activity('LookupTableDetails').output[0].load_type,'FULL'))",
+						"type": "Expression"
+					},
+					"ifTrueActivities": [
+						{
+							"name": "LookUpWaterMarkValue",
+							"type": "Lookup",
+							"dependsOn": [],
+							"policy": {
+								"timeout": "0.12:00:00",
+								"retry": 0,
+								"retryIntervalInSeconds": 30,
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"source": {
+									"type": "AzureSqlSource",
+									"sqlReaderQuery": {
+										"value": "SELECT watermark_value FROM ctrl.watermark where table_id=@{pipeline().parameters.table_id}",
+										"type": "Expression"
+									},
+									"queryTimeout": "02:00:00",
+									"partitionOption": "None"
+								},
+								"dataset": {
+									"referenceName": "ds_azure_sql",
+									"type": "DatasetReference"
+								},
+								"firstRowOnly": false
+							}
+						},
+						{
+							"name": "SetWaterMarkValue",
+							"type": "SetVariable",
+							"dependsOn": [
+								{
+									"activity": "LookUpWaterMarkValue",
+									"dependencyConditions": [
+										"Succeeded"
+									]
+								}
+							],
+							"policy": {
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"variableName": "watermark",
+								"value": {
+									"value": "@activity('LookUpWaterMarkValue').output.value[0].watermark_value",
+									"type": "Expression"
+								}
+							}
+						}
+					]
 				}
 			}
 		],
@@ -245,6 +319,9 @@
 		},
 		"variables": {
 			"currenttime": {
+				"type": "String"
+			},
+			"watermark": {
 				"type": "String"
 			}
 		},
